@@ -12,7 +12,7 @@ broflora is one of the engine libraries of the
 [bro ecosystem](https://github.com/wlejon/bro/blob/main/docs/ecosystem.md).
 It builds on [bromath](https://github.com/wlejon/bromath) and
 [bromesh](https://github.com/wlejon/bromesh), and [bro](https://github.com/wlejon/bro)
-links it (under `BRO_WITH_FLORA`) and exposes it to apps as `bro.flora`
+links it and exposes it to apps as `bro.flora`
 through the JavaScript binding in `src/api/` (`broflora_api`), which needs
 [bronze](https://github.com/wlejon/bronze) and [brass](https://github.com/wlejon/brass).
 
