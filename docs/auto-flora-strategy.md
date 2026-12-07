@@ -19,20 +19,17 @@ relies on.
 
 ## §3 — Per-tick simulation loop
 
-`World::step(dt)` runs A → E in `src/world.cpp`:
+Free functions `step(WorldState&, float dt)` and `stepWithObserver(WorldState&, float dt, const StepObserver&)` run A → E in `src/world.cpp`:
 
 ### A. Spatial constraints + light — `src/light.cpp`
 
-- Pairwise sphere-intersection sum over all bounding spheres in the
-  world (`sphereIntersectVolume`). Local exposure `Q(u) = exp(-Σ V)`.
+- Broad-phase neighborhood lookup via `bromath::SpatialHash3D` (built by `step()` before this call), parallelized across module blocks with OpenMP (`#pragma omp parallel for`) and replayed in deterministic walk order before summing closed-form sphere intersection volumes (`bromath::sintersectVolume`). Local exposure `Q(u) = exp(-Σ V)`.
 - Global shadow grid `ShadowGrid` reset each tick, then attenuated
   cell-by-cell beneath each module's footprint.
 - Effective light `Q_eff = lerp(s_tol, 1, Q · Q_G)` stamped into
-  `BranchModuleInstance::light`.
+  `BranchModuleInstance::light` (with raw `Q · Q_G` in `lightExposure`).
 
-Approximations vs. paper: the shadow stamp uses
-`1 - exp(-k·r²)` per module instead of a beam integration; the inner
-loop is O(N²) until a BVH is needed.
+Approximations vs. paper: the shadow stamp uses `1 - exp(-k·r²)` per module instead of a beam integration.
 
 ### B. Vigor distribution — `src/vigor.cpp`
 
@@ -55,23 +52,20 @@ order so the split is insertion-order independent.
 - World position pass attaches each child at its parent's *grown*
   terminal node (so immature parents hand off short attach points).
 - Tropism offset `τ(a_b) = g1·ĝ·g2 / (a_b + g1)` applied to worldPos.
-- `computeBbox` produces the bounding sphere from the grown rotated
-  node cloud.
+- `computeBbox` produces the bounding sphere and directional main-axis collision capsule (`axisTip`) from the grown rotated node cloud.
 - Pipe-model diameters: terminals seeded with `leafDiameter`, parents
   recursively accumulate `Σ d_c^pipeExp` then take the `1/pipeExp`
   root.
+- Species growth/emission modifiers: `Species::sag` droops emitted shoots/boughs under gravity load (e.g. willow, palm fronds), and `Species::climb` wraps climbing plants (e.g. ivy) around a co-located host's `Plant::support` trunk/limb path.
 
 ### D. Spawning — `src/spawning.cpp`
 
 - Maturity gate (`age > moduleMatureAge`); per-terminal vigor
   `q(n_i) = Q(u)/#n` thresholded against `v_min`.
 - Effective determinacy `D' = v_parent · D / v_max`; nearest-site
-  lookup against `WorldState::voronoi` (`pickPrototype`).
+  lookup against `WorldState::voronoi` (`pickPrototype`), partitioned by habit `group` (`Species::prototypeGroup` / `lateralGroup`, falling back to all sites when a group has no entries).
 - Orientation: coordinate descent on (θ, ψ) minimising
-  `ω1·f_collisions + ω2·f_tropism`. Hypothesis bbox built from the
-  prototype's static extent (so newborn zero-size modules can still be
-  reasoned about); each settled sibling is appended to the descent's
-  neighbour list before the next sibling runs.
+  `ω1·f_collisions + ω2·f_tropism` using directional capsule-segment collisions against spatial-hash neighbors, with the target direction lifted toward the up axis by `Species::orthotropy` so crowns spread naturally instead of collapsing into a column. Hypothesis extents are built from the prototype's static extent (so newborn zero-size modules can still be reasoned about); each settled sibling is appended to the descent's neighbour list before the next sibling runs.
 
 ### E. Senescence + climate + seeding — `src/senescence.cpp`
 
@@ -90,14 +84,10 @@ order so the split is insertion-order independent.
 
 ## Boundaries
 
-- `include/broflora/mesh_emit.h` is the only place broflora meets
-  bromesh. bromesh is a hard sibling dependency wired in
-  `CMakeLists.txt`; emit writes straight into `bromesh::MeshData`.
-  Emits one tapered cylinder per branch edge, sized by the module's
-  pipe-model diameter and the segment's grown endpoints.
-- Determinism: every randomness source (`Plant`'s `rng` thread,
+- `bromesh` is a hard sibling dependency wired in `CMakeLists.txt`. The geometry-emit boundary spans `include/broflora/mesh_emit.h` (tapered branch cylinders, `bromesh::BranchSegment` skeletons, `FoliageSample`, `BloomAnchor`), `clumps.h` (`bromesh::LeafClump` crown masses), `tubes.h` (mitered bark `TubeSegment` walls with root flares and branch collars), `sway.h` (three-level cantilever wind sway and 16-float vegetation records), `leaf_cluster.h` (phyllotactic foliage), and `sdf_mesh.h` (`bromesh::SdfGraph` smooth-union branch meshes).
+- Determinism: every randomness source (`Plant`'s `rng` state,
   attractor sampling, seed placement) takes an explicit `uint64_t&`
-  state — see `include/broflora/rng.h`.
+  state via `bromath/rng.h` — no global RNGs.
 
 ## Open / approximations
 

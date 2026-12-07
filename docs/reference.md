@@ -6,7 +6,7 @@ Geometry emit APIs, prototype templates, build/dependency details, and citation 
 
 `broflora` implements three architectural tiers — **Branch Module**, **Plant Architecture**, and **Ecosystem** — ticking forward via `step(world, dt)`:
 
-1. **Spatial light & shadow**: pairwise sphere intersection and global shadow grid attenuation.
+1. **Spatial light & shadow**: spatial-hash (`bromath::SpatialHash3D`) broad-phase sphere intersection (OpenMP-parallelized with deterministic replay) and global shadow grid attenuation.
 2. **Vigor distribution**: extended two-pass Borchert–Honda vigor propagation (basipetal + acropetal).
 3. **Module development**: pipe-model branch thickening and tropism.
 4. **Spawning**: prototype-Voronoi module selection and collision/tropism-aware placement.
@@ -27,17 +27,22 @@ Emits directly into `bromesh::MeshData` and `bromesh::BranchSegment`:
 - **`emitPlantFoliage` / `emitWorldFoliage`** — per-segment `FoliageSample` (density mass plus the raw maturity, vigor, light, and senescence scalars it derives from), index-aligned with the segment lists.
 - **`emitPlantBloomAnchors` / `emitWorldBloomAnchors`** — world-space bloom/fruit `BloomAnchor` candidates on terminal twigs of flowering plants.
 
-### Extended Emit Paths & Prototypes
+### Extended Emit Paths, Presets & World I/O
 
+- **`include/broflora/clumps.h`** — greedy crown `bromesh::LeafClump` extraction (`emitPlantClumps` / `emitWorldClumps` / `emitPlantsClumps`) and clump/leaf vegetation records matching GPU scatter.
+- **`include/broflora/tubes.h`** — mitered bark `TubeSegment` walls (`tubeSegments`) with root flare and branch collar splits, plus `appendTubeVegetation`.
+- **`include/broflora/sway.h`** — three-level cantilever (trunk / limb / twig) Rayleigh/Euler-Bernoulli wind-sway model with Cionco canopy shelter and 16-float vegetation records for renderers.
 - **`include/broflora/leaf_cluster.h`** — botanical leaf arrangement (alternate, opposite, spiral, pine fascicle, compound pinnate phyllotaxy) on twigs and shoots, via `bromesh`'s leaf and scatter generators.
 - **`include/broflora/sdf_mesh.h`** — watertight organic mesh for a plant or world: branch capsules smooth-unioned in a `bromesh::SdfGraph` and meshed by surface nets or marching cubes (JIT-compiled through `brass`).
 - **`include/broflora/prototypes.h`** — ready-made `straightModule`, `forkModule`, `whorlModule`, and habit templates so callers get full crowns without hand-authoring node/edge graphs.
+- **`include/broflora/presets.h`** — built-in broadleaf (oak, elm, beech, birch, willow, palm, cactus), conifer (pine, spruce, fir, cedar, redwood, cypress, juniper), and shrub/climber (boxwood, holly, hydrangea, hibiscus, lavender, succulent, vine, ivy) species presets registered under habit groups via `addSpeciesPreset` and `plantSpecies`.
+- **`include/broflora/world_io.h`** — binary `writeWorld` / `readWorld` serialization and persistent `growCached` keyed by inputs plus `BROFLORA_SIM_HASH` (`simHash()`).
 
 ## Dependencies, Tests & CI
 
 Dependencies (`bromath`, `bromesh`, and `bronze` with `brass`) are declared with `bro_dependency()` (`cmake/bro_deps.cmake`). Resolution checks an existing CMake target first (e.g. from `bro`), then a sibling working tree (`../bromath`, `../bromesh`, `../bronze`, …), then fetches the head of `main` at configure time. Override any path with `-DFETCHCONTENT_SOURCE_DIR_<NAME>=<path>`. `bronze` and `brass` compile inside `broflora`'s build tree so the JS binding (`src/api/`, `broflora_api`) matches the host's bronze ABI.
 
-- **Test targets**: `ctest` runs `broflora_test` (simulation & emit suite), `test_sdf_mesh`, and `broflora_api_test` (JS binding).
+- **Test targets**: `ctest` runs `broflora_test` (simulation & emit suite), `test_sdf_mesh`, `broflora_api_test` (JS binding), and `broflora_api_test_gcstress` (GC stress under `BRONZE_GC_STRESS=1`). Non-test bench/report utilities `broflora_bench_nursery` and `broflora_preset_report` also build with tests.
 - **Example driver**: `examples/grove.cpp` (`broflora_grove`) grows a world from scratch and writes it out as Wavefront OBJ.
 - **CI**: builds and tests a plain clone on Linux (GCC and Clang), Windows (MSVC), and macOS/arm64, reporting coverage of `include/broflora/` and `src/`.
 

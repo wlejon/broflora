@@ -37,9 +37,9 @@ MeshData mesh = emitWorldMesh(world, /*sides=*/6);
 
 ## Highlights
 
-- **Per-tick ecosystem loop (`step()`)**: spatial light/shadow grids, two-pass Borchert–Honda vigor distribution, pipe-model thickening with tropism, Voronoi prototype spawning, and senescence / climate-driven seeding.
-- **Terrain coupling & observation**: origin snap, root tilt to surface normals, slope-gated seeding, built-in module templates (`prototypes.h`), and an optional per-phase `StepObserver`.
-- **Direct `bromesh` geometry emit (`mesh_emit.h`)**: tapered-cylinder branch meshes, `BranchSegment` skeletons for leaf scatter, per-segment `FoliageSample` state, and terminal `BloomAnchor` points.
+- **Per-tick ecosystem loop (`step()`)**: spatial-hash (`bromath::SpatialHash3D`) sphere intersection and shadow grids, two-pass Borchert–Honda vigor distribution, pipe-model thickening with tropism/sag/climb, habit-grouped Voronoi prototype spawning, and senescence / climate-driven seeding.
+- **Species presets, caching & terrain**: built-in broadleaf/conifer/shrub presets (`presets.h`), binary world serialization & source-hashed `growCached` (`world_io.h`), terrain origin snap / root tilt / slope-gated seeding, module templates (`prototypes.h`), and an optional per-phase `StepObserver`.
+- **Direct `bromesh` geometry emit (`mesh_emit.h`, `clumps.h`, `tubes.h`, `sway.h`)**: tapered-cylinder branch meshes, `BranchSegment` skeletons, per-segment `FoliageSample`, `BloomAnchor` points, crown `LeafClump` masses (`clumps.h`), mitered bark `TubeSegment` walls with root flare / branch collar (`tubes.h`), and three-level cantilever wind sway + 16-float vegetation records (`sway.h`).
 - **Botanical foliage & SDF meshing**: phyllotactic leaf arrangements (`leaf_cluster.h`) and watertight organic branch meshes via `bromesh::SdfGraph` JIT-compiled through `brass` (`sdf_mesh.h`).
 
 ## Building & Testing
@@ -52,7 +52,7 @@ cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-`ctest` runs `broflora_test`, `test_sdf_mesh`, and `broflora_api_test`. CI tests Linux (GCC/Clang), Windows (MSVC), and macOS/arm64 with coverage reporting.
+`ctest` runs `broflora_test`, `test_sdf_mesh`, `broflora_api_test`, and `broflora_api_test_gcstress` (with `BRONZE_GC_STRESS=1`). CI tests Linux (GCC/Clang), Windows (MSVC), and macOS/arm64 with coverage reporting.
 
 ## Research Attribution
 
