@@ -27,8 +27,9 @@ addVoronoiSite(world, straight, /*determinacy=*/0.8f, /*apicalControl=*/0.40f);
 
 Plant seedling;
 seedling.effectiveRootVigorMax = seedling.species.rootVigorMax;
-seedling.modules.push_back({.prototype = prototypeAt(world, fork), .parent = UINT32_MAX,
-                            .vigor = seedling.species.minVigor * 2.0f, .light = 1.0f});
+seedling.modules.push_back({.prototype = prototypeAt(world, fork),
+                            .vigor = seedling.species.minVigor * 2.0f, .light = 1.0f,
+                            .parent = UINT32_MAX});
 addPlant(world, std::move(seedling));
 
 for (int i = 0; i < 200; ++i) step(world, 0.1f);
