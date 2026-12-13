@@ -71,7 +71,9 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/bro_deps.cmake)
 # src/api/js is compiled by bronze's CLI, which bronze builds only top-level
 # unless asked. bromesh resolves bronze before broflora's own declaration
 # below, so the request has to be in the cache before any dependency.
-set(BRONZE_BUILD_CLI ON CACHE BOOL "" FORCE)
+if(NOT DEFINED BRONZE_BUILD_CLI)
+    set(BRONZE_BUILD_CLI ON CACHE BOOL "" FORCE)
+endif()
 
 bro_dependency(bromath GITHUB wlejon/bromath TARGET bromath::bromath)
 target_link_libraries(broflora PUBLIC bromath::bromath)

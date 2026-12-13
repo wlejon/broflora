@@ -1,60 +1,33 @@
 #include "native_flora_internal.h"
+#include "embed/embed_bind.h"
 
 #include <brass/codegen/kernel_jit.hpp>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
-#include <mutex>
-#include <unordered_set>
 
 namespace broflora::api {
 
 // ── FloraWorld brand ───────────────────────────────────────────────────────
-// Every FloraWorldWrapper a handle carries is registered here while the
-// handle lives; getWrapper reads a payload only when it is in the set. The
-// set is process-wide (a Worker's worlds have unique payload addresses too)
-// and never destroyed, so a sweep at exit can still unregister.
+// Lock-free O(1) brand check via Bronze's branded native handle slot.
 namespace {
 
-std::mutex& worldBrandMutex() {
-    static std::mutex m;
-    return m;
-}
+constexpr int kFloraWorldBrandTag = 0;
 
-std::unordered_set<const void*>& worldBrands() {
-    static auto* s = new std::unordered_set<const void*>();
-    return *s;
-}
-
-// Runs in the sweep (Finalize::InSweep): no heap access, only the set and
-// the delete.
 void destroyFloraWorldWrapper(void* p) {
-    {
-        std::lock_guard<std::mutex> lk(worldBrandMutex());
-        worldBrands().erase(p);
-    }
     delete static_cast<FloraWorldWrapper*>(p);
 }
 
 } // namespace
 
 Value makeFloraWorldHandle(FloraWorldWrapper* wrap, Value proto) {
-    {
-        std::lock_guard<std::mutex> lk(worldBrandMutex());
-        worldBrands().insert(wrap);
-    }
-    // The 4-argument form is fatal on a non-object prototype.
-    if (!ev::isObject(proto)) {
-        return ev::makeHandle(wrap, &destroyFloraWorldWrapper, ev::Finalize::InSweep);
-    }
-    return ev::makeHandle(wrap, &destroyFloraWorldWrapper, ev::Finalize::InSweep, proto);
+    Value p = ev::isObject(proto) ? proto : ev::null();
+    return ev::makeBrandedHandle(wrap, &destroyFloraWorldWrapper, &kFloraWorldBrandTag,
+                                 p, ev::Finalize::InSweep);
 }
 
 FloraWorldWrapper* getWrapper(Value v) {
-    void* data = ev::handleData(v);
-    if (!data) return nullptr;
-    std::lock_guard<std::mutex> lk(worldBrandMutex());
-    return worldBrands().count(data) ? static_cast<FloraWorldWrapper*>(data) : nullptr;
+    return static_cast<FloraWorldWrapper*>(ev::handleDataWithBrand(v, &kFloraWorldBrandTag));
 }
 
 // Forward declarations of emit methods from native_flora_emit.cpp
@@ -79,11 +52,11 @@ Value jsLeafCluster(Value thisVal, std::span<const Value> args);
 Value jsEmitPlantSdfMesh(Value thisVal, std::span<const Value> args);
 Value jsEmitWorldSdfMesh(Value thisVal, std::span<const Value> args);
 
-static double s_windStrength = 0.0;
-static double s_windDirX = 0.0;
-static double s_windDirY = 0.0;
-static double s_density = 1.0;
-static double s_windTime = 0.0;
+static thread_local double s_windStrength = 0.0;
+static thread_local double s_windDirX = 0.0;
+static thread_local double s_windDirY = 0.0;
+static thread_local double s_density = 1.0;
+static thread_local double s_windTime = 0.0;
 
 double getGlobalWindStrength() { return s_windStrength; }
 double getGlobalWindDirX() { return s_windDirX; }
@@ -640,43 +613,37 @@ Value jsDensity(Value /*thisVal*/, std::span<const Value> args) {
 // sways exactly as emitFoliageTransforms / emitSegmentTransforms do.
 Value jsSwayTransforms(Value /*thisVal*/, std::span<const Value> args) {
     if (args.size() < 2) return ev::throwTypeError("swayTransforms: base and out are required");
-    std::vector<float> buf;
-    {
-        // Copied out before anything allocates: the pointer is a snapshot.
-        const ev::TypedArrayInfo bi = ev::typedArrayInfo(args[0]);
-        if (!bi || bi.elementKind != ev::elements::Float32) {
-            return ev::throwTypeError("swayTransforms: base must be a Float32Array");
-        }
-        const float* src = reinterpret_cast<const float*>(bi.data);
-        buf.assign(src, src + bi.elementCount);
-    }
     double factor = 1.0;
     if (args.size() >= 3) finiteDouble(args[2], factor);
-    const size_t count = buf.size() / 16;
-    applyWindToTransforms(buf.data(), count, s_windTime, s_windStrength * factor, s_windDirX, s_windDirY);
 
+    const ev::TypedArrayInfo bi = ev::typedArrayInfo(args[0]);
+    if (!bi || bi.elementKind != ev::elements::Float32) {
+        return ev::throwTypeError("swayTransforms: base must be a Float32Array");
+    }
     const ev::TypedArrayInfo oi = ev::typedArrayInfo(args[1]);
     if (!oi || oi.elementKind != ev::elements::Float32) {
         return ev::throwTypeError("swayTransforms: out must be a Float32Array");
     }
-    if (oi.elementCount < buf.size()) {
+    if (oi.elementCount < bi.elementCount) {
         return ev::throwRangeError("swayTransforms: out is shorter than base");
     }
-    if (!buf.empty()) std::memcpy(oi.data, buf.data(), buf.size() * sizeof(float));
-    return ev::undefined();
-}
-
-Value jsUpdate(Value /*thisVal*/, std::span<const Value> args) {
-    double dt = 0.0;
-    if (!args.empty() && finiteDouble(args[0], dt)) {
-        s_windTime += dt;
+    if (bi.elementCount > 0) {
+        if (oi.data != bi.data) {
+            std::memcpy(oi.data, bi.data, bi.elementCount * sizeof(float));
+        }
+        const size_t count = bi.elementCount / 16;
+        applyWindToTransforms(reinterpret_cast<float*>(oi.data), count,
+                              s_windTime, s_windStrength * factor, s_windDirX, s_windDirY);
     }
     return ev::undefined();
 }
 
-Value jsClear(Value /*thisVal*/, std::span<const Value> /*args*/) {
+void fastUpdate(double dt) noexcept {
+    if (std::isfinite(dt)) s_windTime += dt;
+}
+
+void fastClear() noexcept {
     clearGlobalWind();
-    return ev::undefined();
 }
 
 } // namespace
@@ -684,72 +651,60 @@ Value jsClear(Value /*thisVal*/, std::span<const Value> /*args*/) {
 void registerFloraNativeHelpers() {
     ev::Persistent nativeObj(ev::createObject());
 
-    // makeFunction allocates, so it runs before the receiver is read: in one
-    // argument list the evaluation order is unspecified.
-    #define REG_FN(name, arity, fn) \
-        do { \
-            Value f_ = ev::makeFunction(fn, arity, #name); \
-            nativeObj.set(ev::setProperty(nativeObj.get(), #name, f_)); \
-        } while (0)
-
-    REG_FN(createWorld, 1, jsCreateWorld);
-    REG_FN(addPrototype, 2, jsAddPrototype);
-    REG_FN(addVoronoiSite, 5, jsAddVoronoiSite);
-    REG_FN(addPlant, 2, jsAddPlant);
-    REG_FN(speciesPresets, 0, jsSpeciesPresets);
-    REG_FN(addSpecies, 2, jsAddSpecies);
-    REG_FN(plantSpecies, 3, jsPlantSpecies);
-    REG_FN(removePlant, 2, jsRemovePlant);
-    REG_FN(step, 2, jsStep);
-    REG_FN(grow, 4, jsGrow);
-    REG_FN(plantInfo, 2, jsPlantInfo);
-    REG_FN(setClimate, 2, jsSetClimate);
-    REG_FN(sampleShadow, 2, jsSampleShadow);
-    REG_FN(validate, 1, jsValidate);
-    REG_FN(simTime, 1, jsSimTime);
-    REG_FN(plantCount, 1, jsPlantCount);
-    REG_FN(prototypeCount, 1, jsPrototypeCount);
-    REG_FN(moduleCount, 1, jsModuleCount);
-
-    REG_FN(protoStraight, 0, jsProtoStraight);
-    REG_FN(protoFork, 0, jsProtoFork);
-    REG_FN(protoWhorl, 2, jsProtoWhorl);
-    REG_FN(protoMonopodial, 2, jsProtoMonopodial);
-    REG_FN(protoSympodial, 2, jsProtoSympodial);
-    REG_FN(protoHorizontalTier, 2, jsProtoHorizontalTier);
-    REG_FN(protoWeeping, 2, jsProtoWeeping);
-
-    REG_FN(emitMesh, 2, jsEmitMesh);
-    REG_FN(emitSegments, 1, jsEmitSegments);
-    REG_FN(emitFoliage, 1, jsEmitFoliage);
-    REG_FN(emitBloomAnchors, 1, jsEmitBloomAnchors);
-    REG_FN(emitPlantMesh, 3, jsEmitPlantMesh);
-    REG_FN(emitPlantSegments, 2, jsEmitPlantSegments);
-    REG_FN(emitPlantFoliage, 2, jsEmitPlantFoliage);
-    REG_FN(emitPlantBloomAnchors, 2, jsEmitPlantBloomAnchors);
-    REG_FN(emitFoliageTransforms, 2, jsEmitFoliageTransforms);
-    REG_FN(emitSegmentTransforms, 1, jsEmitSegmentTransforms);
-    REG_FN(emitScatterSegments, 2, jsEmitScatterSegments);
-    REG_FN(emitBranchTubes, 2, jsEmitBranchTubes);
-    REG_FN(emitFoliageVegetation, 2, jsEmitFoliageVegetation);
-    REG_FN(emitSegmentVegetation, 1, jsEmitSegmentVegetation);
-    REG_FN(emitClumps, 2, jsEmitClumps);
-    REG_FN(emitFoliageMesh, 3, jsEmitFoliageMesh);
-    REG_FN(emitBloomMesh, 4, jsEmitBloomMesh);
-    REG_FN(emitPlantFoliageMesh, 4, jsEmitPlantFoliageMesh);
-    REG_FN(leafCluster, 2, jsLeafCluster);
-    REG_FN(emitPlantSdfMesh, 3, jsEmitPlantSdfMesh);
-    REG_FN(emitWorldSdfMesh, 2, jsEmitWorldSdfMesh);
-
-    REG_FN(setWind, 3, jsSetWind);
-    REG_FN(wind, 3, jsWind);
-    REG_FN(setDensity, 1, jsSetDensity);
-    REG_FN(density, 1, jsDensity);
-    REG_FN(swayTransforms, 3, jsSwayTransforms);
-    REG_FN(update, 1, jsUpdate);
-    REG_FN(clear, 0, jsClear);
-
-    #undef REG_FN
+    ev::bindNamespace(nativeObj.get(), "__bro_flora_native")
+        .rawFn("createWorld", 1, &jsCreateWorld)
+        .rawFn("addPrototype", 2, &jsAddPrototype)
+        .rawFn("addVoronoiSite", 5, &jsAddVoronoiSite)
+        .rawFn("addPlant", 2, &jsAddPlant)
+        .rawFn("speciesPresets", 0, &jsSpeciesPresets)
+        .rawFn("addSpecies", 2, &jsAddSpecies)
+        .rawFn("plantSpecies", 3, &jsPlantSpecies)
+        .rawFn("removePlant", 2, &jsRemovePlant)
+        .rawFn("step", 2, &jsStep)
+        .rawFn("grow", 4, &jsGrow)
+        .rawFn("plantInfo", 2, &jsPlantInfo)
+        .rawFn("setClimate", 2, &jsSetClimate)
+        .rawFn("sampleShadow", 2, &jsSampleShadow)
+        .rawFn("validate", 1, &jsValidate)
+        .rawFn("simTime", 1, &jsSimTime)
+        .rawFn("plantCount", 1, &jsPlantCount)
+        .rawFn("prototypeCount", 1, &jsPrototypeCount)
+        .rawFn("moduleCount", 1, &jsModuleCount)
+        .rawFn("protoStraight", 0, &jsProtoStraight)
+        .rawFn("protoFork", 0, &jsProtoFork)
+        .rawFn("protoWhorl", 2, &jsProtoWhorl)
+        .rawFn("protoMonopodial", 2, &jsProtoMonopodial)
+        .rawFn("protoSympodial", 2, &jsProtoSympodial)
+        .rawFn("protoHorizontalTier", 2, &jsProtoHorizontalTier)
+        .rawFn("protoWeeping", 2, &jsProtoWeeping)
+        .rawFn("emitMesh", 2, &jsEmitMesh)
+        .rawFn("emitSegments", 1, &jsEmitSegments)
+        .rawFn("emitFoliage", 1, &jsEmitFoliage)
+        .rawFn("emitBloomAnchors", 1, &jsEmitBloomAnchors)
+        .rawFn("emitPlantMesh", 3, &jsEmitPlantMesh)
+        .rawFn("emitPlantSegments", 2, &jsEmitPlantSegments)
+        .rawFn("emitPlantFoliage", 2, &jsEmitPlantFoliage)
+        .rawFn("emitPlantBloomAnchors", 2, &jsEmitPlantBloomAnchors)
+        .rawFn("emitFoliageTransforms", 2, &jsEmitFoliageTransforms)
+        .rawFn("emitSegmentTransforms", 1, &jsEmitSegmentTransforms)
+        .rawFn("emitScatterSegments", 2, &jsEmitScatterSegments)
+        .rawFn("emitBranchTubes", 2, &jsEmitBranchTubes)
+        .rawFn("emitFoliageVegetation", 2, &jsEmitFoliageVegetation)
+        .rawFn("emitSegmentVegetation", 1, &jsEmitSegmentVegetation)
+        .rawFn("emitClumps", 2, &jsEmitClumps)
+        .rawFn("emitFoliageMesh", 3, &jsEmitFoliageMesh)
+        .rawFn("emitBloomMesh", 4, &jsEmitBloomMesh)
+        .rawFn("emitPlantFoliageMesh", 4, &jsEmitPlantFoliageMesh)
+        .rawFn("leafCluster", 2, &jsLeafCluster)
+        .rawFn("emitPlantSdfMesh", 3, &jsEmitPlantSdfMesh)
+        .rawFn("emitWorldSdfMesh", 2, &jsEmitWorldSdfMesh)
+        .rawFn("setWind", 3, &jsSetWind)
+        .rawFn("wind", 3, &jsWind)
+        .rawFn("setDensity", 1, &jsSetDensity)
+        .rawFn("density", 1, &jsDensity)
+        .rawFn("swayTransforms", 3, &jsSwayTransforms)
+        .fn<&fastUpdate>("update")
+        .fn<&fastClear>("clear");
 
     auto g = ev::globalValue("globalThis");
     if (g.found && ev::isObject(g.value)) {
