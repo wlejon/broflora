@@ -361,38 +361,39 @@ inline bool getMeshData(Value val, bromesh::MeshData& out) {
     ev::Persistent root(val);
     Value p = ev::getProperty(root.get(), "positions");
     auto pInfo = ev::typedArrayInfo(p);
-    if (!pInfo || pInfo.elementCount % 3 != 0) return false;
+    if (!pInfo || pInfo.elementKind != ev::elements::Float32 || pInfo.elementCount % 3 != 0) return false;
+    if (pInfo.elementCount > 0 && !pInfo.data) return false;
     out.positions.assign(reinterpret_cast<const float*>(pInfo.data),
                         reinterpret_cast<const float*>(pInfo.data) + pInfo.elementCount);
 
     Value n = ev::getProperty(root.get(), "normals");
     auto nInfo = ev::typedArrayInfo(n);
-    if (nInfo) {
+    if (nInfo && nInfo.elementKind == ev::elements::Float32 && (nInfo.elementCount == 0 || nInfo.data)) {
         out.normals.assign(reinterpret_cast<const float*>(nInfo.data),
                            reinterpret_cast<const float*>(nInfo.data) + nInfo.elementCount);
     }
 
     Value u = ev::getProperty(root.get(), "uvs");
     auto uInfo = ev::typedArrayInfo(u);
-    if (uInfo) {
+    if (uInfo && uInfo.elementKind == ev::elements::Float32 && (uInfo.elementCount == 0 || uInfo.data)) {
         out.uvs.assign(reinterpret_cast<const float*>(uInfo.data),
                        reinterpret_cast<const float*>(uInfo.data) + uInfo.elementCount);
     }
 
     Value c = ev::getProperty(root.get(), "colors");
     auto cInfo = ev::typedArrayInfo(c);
-    if (cInfo) {
+    if (cInfo && cInfo.elementKind == ev::elements::Float32 && (cInfo.elementCount == 0 || cInfo.data)) {
         out.colors.assign(reinterpret_cast<const float*>(cInfo.data),
                           reinterpret_cast<const float*>(cInfo.data) + cInfo.elementCount);
     }
 
     Value idx = ev::getProperty(root.get(), "indices");
     auto idxInfo = ev::typedArrayInfo(idx);
-    if (idxInfo) {
-        if (idxInfo.bytesPerElement == 4) {
+    if (idxInfo && (idxInfo.elementCount == 0 || idxInfo.data)) {
+        if (idxInfo.elementKind == ev::elements::Uint32) {
             out.indices.assign(reinterpret_cast<const uint32_t*>(idxInfo.data),
                                reinterpret_cast<const uint32_t*>(idxInfo.data) + idxInfo.elementCount);
-        } else if (idxInfo.bytesPerElement == 2) {
+        } else if (idxInfo.elementKind == ev::elements::Uint16) {
             const auto* u16 = reinterpret_cast<const uint16_t*>(idxInfo.data);
             out.indices.assign(u16, u16 + idxInfo.elementCount);
         }

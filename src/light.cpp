@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <vector>
 
 namespace broflora {
@@ -149,58 +150,73 @@ void evaluateLightAndCollisions(WorldState& world,
     const float shadowK     = 0.5f;  // woody (branch) extinction
     const float leafShadowK = 1.5f;  // leaf-area extinction (canopy closer)
     const size_t totalCells = world.shadow.qg.size();
-    std::vector<float> depTau(totalCells, 0.0f);
-    std::vector<float> tau(totalCells, 0.0f);
     const float cellSize = world.shadow.cellSize;
-    const int W = static_cast<int>(world.shadow.width);
-    const int H = static_cast<int>(world.shadow.height);
-    const int D = static_cast<int>(world.shadow.depth);
-    for (const auto& pl : world.plants) {
-        for (const auto& m : pl.modules) {
-            if (m.bboxRadius <= 0.0f) continue;
-            uint32_t cx, cy, cz;
-            if (!shadowCellOf(world.shadow, m.bboxCenter, cx, cy, cz)) continue;
-            if (cy == 0) continue;  // nothing below to shade
+    const uint64_t wh = static_cast<uint64_t>(world.shadow.width) * static_cast<uint64_t>(world.shadow.height);
+    const bool validShadowGrid =
+        totalCells > 0 &&
+        std::isfinite(cellSize) && cellSize > 0.0f &&
+        world.shadow.width > 0 && world.shadow.height > 0 && world.shadow.depth > 0 &&
+        world.shadow.width <= static_cast<uint32_t>(INT32_MAX) &&
+        world.shadow.height <= static_cast<uint32_t>(INT32_MAX) &&
+        world.shadow.depth <= static_cast<uint32_t>(INT32_MAX) &&
+        wh <= UINT64_MAX / world.shadow.depth &&
+        wh * static_cast<uint64_t>(world.shadow.depth) == totalCells;
+    if (validShadowGrid) {
+        std::vector<float> depTau(totalCells, 0.0f);
+        std::vector<float> tau(totalCells, 0.0f);
+        const int W = static_cast<int>(world.shadow.width);
+        const int H = static_cast<int>(world.shadow.height);
+        const int D = static_cast<int>(world.shadow.depth);
+        const int maxSpan = std::max(W, D);
+        for (const auto& pl : world.plants) {
+            for (const auto& m : pl.modules) {
+                if (!(m.bboxRadius > 0.0f) || !std::isfinite(m.bboxRadius)) continue;
+                uint32_t cx, cy, cz;
+                if (!shadowCellOf(world.shadow, m.bboxCenter, cx, cy, cz)) continue;
+                if (cy == 0) continue;  // nothing below to shade
 
-            const float opticalDepth = shadowK * m.bboxRadius * m.bboxRadius
-                + leafShadowK * internal::leafAreaProxy(pl.species, m);
-            const float rCells       = m.bboxRadius / cellSize;
-            const int   rxz          = static_cast<int>(std::ceil(rCells));
-            const float r2Cells      = rCells * rCells;
-            const uint32_t topY      = cy - 1;
+                const float opticalDepth = shadowK * m.bboxRadius * m.bboxRadius
+                    + leafShadowK * internal::leafAreaProxy(pl.species, m);
+                const float rCells       = m.bboxRadius / cellSize;
+                const int   rxz          = std::min(static_cast<int>(std::ceil(rCells)), maxSpan);
+                const float r2Cells      = rCells * rCells;
+                const uint32_t topY      = cy - 1;
 
-            for (int dx = -rxz; dx <= rxz; ++dx) {
-                const int nx = static_cast<int>(cx) + dx;
-                if (nx < 0 || nx >= W) continue;
-                for (int dz = -rxz; dz <= rxz; ++dz) {
-                    if (dx * dx + dz * dz > r2Cells) continue;
-                    const int nz = static_cast<int>(cz) + dz;
-                    if (nz < 0 || nz >= D) continue;
-                    uint32_t idx = shadowIndex(world.shadow,
-                                               static_cast<uint32_t>(nx),
-                                               topY,
-                                               static_cast<uint32_t>(nz));
-                    depTau[idx] += opticalDepth;
+                for (int dx = -rxz; dx <= rxz; ++dx) {
+                    const int nx = static_cast<int>(cx) + dx;
+                    if (nx < 0 || nx >= W) continue;
+                    for (int dz = -rxz; dz <= rxz; ++dz) {
+                        if (dx * dx + dz * dz > r2Cells) continue;
+                        const int nz = static_cast<int>(cz) + dz;
+                        if (nz < 0 || nz >= D) continue;
+                        uint32_t idx = shadowIndex(world.shadow,
+                                                   static_cast<uint32_t>(nx),
+                                                   topY,
+                                                   static_cast<uint32_t>(nz));
+                        if (idx < totalCells) depTau[idx] += opticalDepth;
+                    }
                 }
             }
         }
-    }
-    for (int nx = 0; nx < W; ++nx) {
-        for (int nz = 0; nz < D; ++nz) {
-            float accum = 0.0f;
-            for (int y = H - 1; y >= 0; --y) {
-                uint32_t idx = shadowIndex(world.shadow,
-                                           static_cast<uint32_t>(nx),
-                                           static_cast<uint32_t>(y),
-                                           static_cast<uint32_t>(nz));
-                accum += depTau[idx];
-                tau[idx] = accum;
+        for (int nx = 0; nx < W; ++nx) {
+            for (int nz = 0; nz < D; ++nz) {
+                float accum = 0.0f;
+                for (int y = H - 1; y >= 0; --y) {
+                    uint32_t idx = shadowIndex(world.shadow,
+                                               static_cast<uint32_t>(nx),
+                                               static_cast<uint32_t>(y),
+                                               static_cast<uint32_t>(nz));
+                    if (idx < totalCells) {
+                        accum += depTau[idx];
+                        tau[idx] = accum;
+                    }
+                }
             }
         }
-    }
-    // Most of the grid is open sky, where exp(-0) is exactly 1: no call.
-    for (size_t i = 0; i < world.shadow.qg.size(); ++i) {
-        world.shadow.qg[i] = tau[i] == 0.0f ? 1.0f : std::exp(-tau[i]);
+        // Most of the grid is open sky, where exp(-0) is exactly 1: no call.
+        for (size_t i = 0; i < totalCells; ++i) {
+            world.shadow.qg[i] = tau[i] == 0.0f ? 1.0f : std::exp(-tau[i]);
+        }
     }
 
     // --- 3. Effective light per module: Q_eff = lerp(s_tol, 1, Q · Q_G).
@@ -209,8 +225,9 @@ void evaluateLightAndCollisions(WorldState& world,
         for (auto& m : pl.modules) {
             float qg = 1.0f;
             uint32_t cx, cy, cz;
-            if (shadowCellOf(world.shadow, m.bboxCenter, cx, cy, cz)) {
-                qg = world.shadow.qg[shadowIndex(world.shadow, cx, cy, cz)];
+            if (validShadowGrid && shadowCellOf(world.shadow, m.bboxCenter, cx, cy, cz)) {
+                const uint32_t idx = shadowIndex(world.shadow, cx, cy, cz);
+                if (idx < totalCells) qg = world.shadow.qg[idx];
             }
             // Raw illumination (collision self-shading × global shadow) before
             // the shade-tolerance lerp — stashed for renderers that want the

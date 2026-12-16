@@ -714,28 +714,43 @@ Value jsEmitPlantFoliageMesh(Value /*thisVal*/, std::span<const Value> args) {
     size_t plantIdx = 0;
     if (!plantIndexOf(args[1], *w->world, plantIdx)) return ev::null();
 
+    ev::Persistent optsRoot(args.size() >= 4 ? args[3] : ev::undefined());
     bromesh::MeshData leaf;
     if (!getMeshData(args[2], leaf) || leaf.empty()) return ev::null();
 
-    const auto& plant = w->world->plants[plantIdx];
-    if (clumpModeOf(args.size() >= 4 ? args[3] : ev::undefined())) {
-        auto md = clumpFoliageMesh(*w->world, &plant, leaf, args.size() >= 4 ? args[3] : ev::undefined());
-        if (!md) return ev::undefined();
+    if (clumpModeOf(optsRoot.get())) {
+        broflora::ClumpOptions co;
+        bromesh::LeafClumpOptions lo;
+        if (!readClumpOptions(optsRoot.get(), co, lo)) return ev::undefined();
+        if (plantIdx >= w->world->plants.size()) return ev::null();
+        const double g = getGlobalDensity();
+        if (g >= 0.0) lo.perArea *= static_cast<float>(g);
+        const auto& plant = w->world->plants[plantIdx];
+        const auto clumps = broflora::emitPlantClumps(plant, co);
+        const auto pl = bromesh::placeLeavesInClumps(clumps, lo);
+        const auto veg = broflora::clumpLeafVegetation(pl, clumps, broflora::emitPlantSway(plant));
+        auto md = std::make_unique<bromesh::MeshData>(bromesh::stampMeshAtPlacements(leaf, pl));
+        if (!md->empty()) {
+            md->vegetation = broflora::vegetationPerVertex(veg, leaf.vertexCount());
+            if (md->vegetation.size() != md->vertexCount() * broflora::kVegetationFloats) md->vegetation.clear();
+        }
         if (getGlobalWindStrength() != 0.0) {
             applyWindToMeshData(*md, getGlobalWindTime(), getGlobalWindStrength(), getGlobalWindDirX(), getGlobalWindDirY());
         }
         return wrapMeshData(std::move(md));
     }
+
+    bromesh::LeafPlacementOptions opts;
+    if (ev::isObject(optsRoot.get())) {
+        if (!readLeafPlacementOptions(optsRoot.get(), opts)) return ev::undefined();
+    }
+    if (plantIdx >= w->world->plants.size()) return ev::null();
+    const auto& plant = w->world->plants[plantIdx];
     auto segs = broflora::emitPlantSegments(plant);
     if (segs.empty()) {
         return wrapMeshData(std::make_unique<bromesh::MeshData>());
     }
     auto samples = broflora::emitPlantFoliage(plant);
-
-    bromesh::LeafPlacementOptions opts;
-    if (args.size() >= 4 && ev::isObject(args[3])) {
-        if (!readLeafPlacementOptions(args[3], opts)) return ev::undefined();
-    }
     double gDensity = getGlobalDensity();
     if (gDensity >= 0.0) {
         opts.perUnitLength *= static_cast<float>(gDensity);
@@ -781,6 +796,7 @@ Value jsEmitPlantSdfMesh(Value /*thisVal*/, std::span<const Value> args) {
     if (args.size() >= 3 && ev::isObject(args[2])) {
         readSdfMeshOptions(args[2], opts);
     }
+    if (plantIdx >= w->world->plants.size()) return ev::null();
     auto md = std::make_unique<bromesh::MeshData>(
         broflora::emitPlantSdfMesh(w->world->plants[plantIdx], opts));
     return wrapMeshData(std::move(md));

@@ -3,6 +3,8 @@
 #include "broflora/sim_hash.h"  // generated: BROFLORA_SIM_HASH
 
 #include <chrono>
+#include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -245,14 +247,44 @@ bool readWorld(const uint8_t* data, size_t size, WorldState& out, std::string* e
     WorldState w;
     r.pod(w.terrain.footprint);
     r.vec(w.terrain.height);
+    if (!r.ok) return fail("truncated");
+    if (static_cast<uint64_t>(w.terrain.footprint.width) * static_cast<uint64_t>(w.terrain.footprint.depth) !=
+        w.terrain.height.size()) {
+        return fail("terrain dimensions do not match height array");
+    }
+    if (!w.terrain.height.empty() &&
+        (!std::isfinite(w.terrain.footprint.cellSize) || w.terrain.footprint.cellSize <= 0.0f)) {
+        return fail("terrain cellSize is invalid");
+    }
     r.pod(w.soil.footprint);
     r.vec(w.soil.blocked);
+    if (!r.ok) return fail("truncated");
+    if (static_cast<uint64_t>(w.soil.footprint.width) * static_cast<uint64_t>(w.soil.footprint.depth) !=
+        w.soil.blocked.size()) {
+        return fail("soil dimensions do not match blocked array");
+    }
+    if (!w.soil.blocked.empty() &&
+        (!std::isfinite(w.soil.footprint.cellSize) || w.soil.footprint.cellSize <= 0.0f)) {
+        return fail("soil cellSize is invalid");
+    }
     r.pod(w.shadow.origin);
     r.pod(w.shadow.cellSize);
     r.pod(w.shadow.width);
     r.pod(w.shadow.height);
     r.pod(w.shadow.depth);
     r.vec(w.shadow.qg);
+    if (!r.ok) return fail("truncated");
+    {
+        const uint64_t wh = static_cast<uint64_t>(w.shadow.width) * static_cast<uint64_t>(w.shadow.height);
+        if ((w.shadow.depth != 0 && wh > UINT64_MAX / w.shadow.depth) ||
+            wh * static_cast<uint64_t>(w.shadow.depth) != w.shadow.qg.size() ||
+            w.shadow.qg.size() > static_cast<size_t>(INT32_MAX)) {
+            return fail("shadow grid dimensions do not match qg array");
+        }
+        if (!w.shadow.qg.empty() && (!std::isfinite(w.shadow.cellSize) || w.shadow.cellSize <= 0.0f)) {
+            return fail("shadow grid cellSize is invalid");
+        }
+    }
     r.pod(w.climate);
 
     uint64_t protoCount = 0;
@@ -273,6 +305,14 @@ bool readWorld(const uint8_t* data, size_t size, WorldState& out, std::string* e
             p.name = internName(name);
         }
         if (!r.ok) return fail("truncated");
+        const size_t nNodes = p.nodes.size();
+        if (nNodes > 0 && p.rootNode >= nNodes) return fail("prototype rootNode out of range");
+        for (const auto& e : p.edges) {
+            if (e.a >= nNodes || e.b >= nNodes) return fail("prototype edge node index out of range");
+        }
+        for (uint32_t tn : p.terminalNodes) {
+            if (tn >= nNodes) return fail("prototype terminal node index out of range");
+        }
     }
     r.vec(w.voronoi);
     for (const auto& s : w.voronoi) {
@@ -322,6 +362,9 @@ bool readWorld(const uint8_t* data, size_t size, WorldState& out, std::string* e
             if (proto != UINT32_MAX) {
                 if (proto >= w.prototypes.size()) return fail("a module's prototype is out of range");
                 m.prototype = &w.prototypes[proto];
+                if (!m.nodePositions.empty() && m.nodePositions.size() != m.prototype->nodes.size()) {
+                    return fail("a module's nodePositions size does not match its prototype");
+                }
             }
             if (m.parent != UINT32_MAX && m.parent >= i) return fail("a module's parent does not precede it");
         }
@@ -371,8 +414,9 @@ GrowResult growCached(WorldState& world, uint32_t ticks, float dt, const std::st
             uint64_t fileKey = 0, len = 0, sum = 0;
             in.read(reinterpret_cast<char*>(&fileKey), sizeof(fileKey));
             in.read(reinterpret_cast<char*>(&len), sizeof(len));
+            constexpr uint64_t kMaxCachedWorldBytes = 256ULL * 1024ULL * 1024ULL;
             std::vector<uint8_t> payload;
-            if (in && fileKey == key && len < (uint64_t(1) << 40)) {
+            if (in && fileKey == key && len <= kMaxCachedWorldBytes) {
                 payload.resize(static_cast<size_t>(len));
                 in.read(reinterpret_cast<char*>(payload.data()), static_cast<std::streamsize>(len));
                 in.read(reinterpret_cast<char*>(&sum), sizeof(sum));

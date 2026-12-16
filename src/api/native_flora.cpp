@@ -1,10 +1,12 @@
 #include "native_flora_internal.h"
+#include "embed/embed_access.h"
 #include "embed/embed_bind.h"
 
 #include <brass/codegen/kernel_jit.hpp>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 
 namespace broflora::api {
 
@@ -338,14 +340,14 @@ Value jsAddPlant(Value /*thisVal*/, std::span<const Value> args) {
         return ev::undefined();
     }
     if (protoIdx >= 0) {
+        float initialVigor = p.species.minVigor * 2.0f;
+        readFloatField(spec, "initialVigor", initialVigor);
         const auto* proto = broflora::prototypeAt(*w->world, static_cast<uint32_t>(protoIdx));
         if (!proto) return ev::fromDouble(-1.0);
         broflora::BranchModuleInstance root;
         root.prototype = proto;
         root.parent = UINT32_MAX;
         root.age = 0.0f;
-        float initialVigor = p.species.minVigor * 2.0f;
-        readFloatField(spec, "initialVigor", initialVigor);
         root.vigor = initialVigor;
         root.light = 1.0f;
         p.modules.push_back(root);
@@ -394,6 +396,52 @@ Value jsGrow(Value /*thisVal*/, std::span<const Value> args) {
         return ev::throwRangeError("grow: dt must be a finite number >= 0");
     std::string dir;
     if (args.size() > 3 && ev::isString(args[3])) dir = ev::toUtf8(args[3]);
+    if (!dir.empty() && ev::accessGateActive()) {
+        namespace fs = std::filesystem;
+        fs::path p(std::u8string(dir.begin(), dir.end()));
+        std::error_code ec;
+        fs::path cur = fs::absolute(p, ec);
+        if (ec) cur = p;
+        for (int hop = 0; hop < 40; ++hop) {
+            fs::path resolved;
+            bool restarted = false;
+            for (auto it = cur.begin(); it != cur.end(); ++it) {
+                const fs::path& comp = *it;
+                if (comp == "." || comp.empty()) continue;
+                if (comp == "..") {
+                    if (resolved.has_relative_path()) resolved = resolved.parent_path();
+                    continue;
+                }
+                resolved /= comp;
+                if (!resolved.has_relative_path()) continue;
+                ec.clear();
+                const fs::file_status st = fs::symlink_status(resolved, ec);
+                if (!ec && fs::is_symlink(st)) {
+                    const fs::path target = fs::read_symlink(resolved, ec);
+                    if (!ec) {
+                        fs::path next = target.is_absolute() ? target : (resolved.parent_path() / target);
+                        ++it;
+                        for (; it != cur.end(); ++it) next /= *it;
+                        cur = std::move(next);
+                        restarted = true;
+                        break;
+                    }
+                }
+            }
+            if (!restarted) {
+                cur = resolved.empty() ? cur : std::move(resolved);
+                break;
+            }
+        }
+        const std::u8string u8 = cur.lexically_normal().u8string();
+        const std::string subject(u8.begin(), u8.end());
+        if (std::string refused = ev::checkAccess(ev::AccessKind::Write, subject); !refused.empty()) {
+            return ev::throwAccessError(refused, "EACCES", subject);
+        }
+        if (std::string refused = ev::checkAccess(ev::AccessKind::Read, subject); !refused.empty()) {
+            return ev::throwAccessError(refused, "EACCES", subject);
+        }
+    }
 
     const auto t0 = std::chrono::steady_clock::now();
     const broflora::GrowResult r =
