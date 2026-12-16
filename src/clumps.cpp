@@ -41,18 +41,23 @@ void plantClumpsInto(const Plant& plant, const ClumpOptions& opts, size_t segBas
     // broadleaf's lobes for the same crown).
     // 0: leafless (a cactus's, a succulent's rosette, whose leaves are drawn
     // as its own wood).
-    if (!(plant.species.clumpScale > 0.0f)) return;
+    auto safeClamp = [](float v, float lo, float hi, float defVal) -> float {
+        return std::isfinite(v) ? std::clamp(v, lo, hi) : defVal;
+    };
+    if (!std::isfinite(plant.species.clumpScale) || !(plant.species.clumpScale > 0.0f)) return;
     const float scale = plant.species.clumpScale;
-    const float R0 = scale * (opts.radius > 0.0f ? opts.radius : opts.radiusOfCrown * crownR);
-    if (!(R0 > 0.0f)) return;
-    const float leafSize = std::clamp(plant.species.leafSize > 0.0f ? plant.species.leafSize : 1.0f, 0.2f, 3.0f);
+    const float baseR = (std::isfinite(opts.radius) && opts.radius > 0.0f) ? opts.radius : opts.radiusOfCrown * crownR;
+    const float R0 = scale * baseR;
+    if (!std::isfinite(R0) || !(R0 > 0.0f)) return;
+    const float leafSize = safeClamp(plant.species.leafSize > 0.0f ? plant.species.leafSize : 1.0f, 0.2f, 3.0f, 1.0f);
     const float leafMore = 1.0f / (leafSize * leafSize);
     // Flat clumps (Species::clumpFlat) stack closer up and down: the spacing
     // is measured with heights stretched by 1 / flat.
-    const float flat = std::clamp(plant.species.clumpFlat > 0.0f ? plant.species.clumpFlat : 1.0f, 0.2f, 1.0f);
-    const float reach = std::max(plant.species.clumpReach, 0.0f);
-    const float fill = std::clamp(plant.species.clumpFill, 0.0f, 1.0f);
-    const float inner = std::clamp(plant.species.clumpInner, 0.0f, 1.0f);
+    const float flat = safeClamp(plant.species.clumpFlat > 0.0f ? plant.species.clumpFlat : 1.0f, 0.2f, 1.0f, 1.0f);
+    const float reach = (std::isfinite(plant.species.clumpReach) && plant.species.clumpReach > 0.0f)
+                            ? plant.species.clumpReach : 0.0f;
+    const float fill = safeClamp(plant.species.clumpFill, 0.0f, 1.0f, 0.0f);
+    const float inner = safeClamp(plant.species.clumpInner, 0.0f, 1.0f, 0.0f);
     // A self-pruned trunk (Species::crownLift) is bare: the short shoots its
     // leader's modules keep along it below the lift carry no foliage (its
     // boughs above may droop below the lift; their ends are far from the
@@ -77,8 +82,16 @@ void plantClumpsInto(const Plant& plant, const ClumpOptions& opts, size_t segBas
             ++grownKids[s.parent];
     }
 
-    const uint64_t seed = opts.seed ^ (static_cast<uint64_t>(std::llround(plant.origin.x * 977.0f)) * 0x9E3779B97F4A7C15ULL)
-                        ^ static_cast<uint64_t>(std::llround(plant.origin.z * 6007.0f));
+    auto safeRound64 = [](double v) -> uint64_t {
+        if (!std::isfinite(v)) return 0ULL;
+        constexpr double kLim = 1e15;
+        if (v < -kLim) v = -kLim;
+        if (v > kLim) v = kLim;
+        return static_cast<uint64_t>(std::llround(v));
+    };
+    const uint64_t seed = opts.seed
+                        ^ (safeRound64(static_cast<double>(plant.origin.x) * 977.0) * 0x9E3779B97F4A7C15ULL)
+                        ^ safeRound64(static_cast<double>(plant.origin.z) * 6007.0);
 
     struct Cand { size_t seg; float priority; float density; };
     std::vector<Cand> cands;
@@ -118,6 +131,7 @@ void plantClumpsInto(const Plant& plant, const ClumpOptions& opts, size_t segBas
         if (!(w >= opts.minDensity)) continue;
         const float outer = bromath::vlen(s.to - crown) / crownR;
         const float priority = outer + (kids[i] == 0 ? 0.3f : 0.0f) + 0.25f * mix01(seed + i);
+        if (!std::isfinite(priority) || !std::isfinite(w)) continue;
         cands.push_back({i, priority, w});
     }
     std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) {
@@ -125,45 +139,61 @@ void plantClumpsInto(const Plant& plant, const ClumpOptions& opts, size_t segBas
     });
 
     // Accepted clumps on a grid of cells the size of the largest reach.
-    const float rMax = R0 * (1.0f + std::max(0.0f, opts.radiusJitter));
+    const float jitter = safeClamp(opts.radiusJitter, 0.0f, 0.95f, 0.0f);
+    const float rMax = R0 * (1.0f + jitter);
     // A crown filled to its core (clumpInner) packs its clumps closer: they
     // overlap into one mass instead of balls with stems between.
     // Species::clumpGap sets them apart (a pine's separate tufts).
-    const float gap = std::clamp(plant.species.clumpGap > 0.0f ? plant.species.clumpGap : 1.0f, 0.5f, 4.0f);
-    const float spacing = opts.spacing * (1.0f - 0.4f * inner) * gap;
+    const float gap = safeClamp(plant.species.clumpGap > 0.0f ? plant.species.clumpGap : 1.0f, 0.5f, 4.0f, 1.0f);
+    const float spacingOpt = (std::isfinite(opts.spacing) && opts.spacing > 0.0f) ? opts.spacing : 1.0f;
+    const float spacing = spacingOpt * (1.0f - 0.4f * inner) * gap;
     const float cell = std::max(1e-4f, spacing * rMax);
+    if (!std::isfinite(cell)) return;
     // Grid and spacing in the stretched space (heights over `flat`).
     const auto stretch = [&](const Vec3& p) { return Vec3{p.x, p.y / flat, p.z}; };
-    auto key = [&](const Vec3& q) {
-        const int64_t x = static_cast<int64_t>(std::floor(q.x / cell));
-        const int64_t y = static_cast<int64_t>(std::floor(q.y / cell));
-        const int64_t z = static_cast<int64_t>(std::floor(q.z / cell));
-        return (x * 73856093) ^ (y * 19349663) ^ (z * 83492791);
+    auto quantCell = [&](float v) -> int64_t {
+        const double q = std::floor(static_cast<double>(v) / static_cast<double>(cell));
+        if (!std::isfinite(q)) return 0;
+        constexpr double kLim = 1e15;
+        if (q < -kLim) return -static_cast<int64_t>(kLim);
+        if (q > kLim) return static_cast<int64_t>(kLim);
+        return static_cast<int64_t>(q);
     };
-    std::unordered_map<int64_t, std::vector<size_t>> grid;
+    auto hashCell = [](int64_t x, int64_t y, int64_t z) -> uint64_t {
+        return (static_cast<uint64_t>(x) * 73856093ULL) ^
+               (static_cast<uint64_t>(y) * 19349663ULL) ^
+               (static_cast<uint64_t>(z) * 83492791ULL);
+    };
+    auto key = [&](const Vec3& q) {
+        return hashCell(quantCell(q.x), quantCell(q.y), quantCell(q.z));
+    };
+    std::unordered_map<uint64_t, std::vector<size_t>> grid;
     const size_t first = out.size();
 
     for (const Cand& c : cands) {
         const auto& s = segs[c.seg];
         Vec3 dir = s.to - s.from;
-        dir = dir * (1.0f / bromath::vlen(dir));
-        float r = R0 * (1.0f + opts.radiusJitter * (2.0f * mix01(seed ^ (c.seg * 0x2545F4914F6CDD1DULL)) - 1.0f));
+        const float dirLen = bromath::vlen(dir);
+        if (!std::isfinite(dirLen) || dirLen <= 1e-12f) continue;
+        dir = dir * (1.0f / dirLen);
+        float r = R0 * (1.0f + jitter * (2.0f * mix01(seed ^ (c.seg * 0x2545F4914F6CDD1DULL)) - 1.0f));
         if (reach > 0.0f) {
             // No wider than its bough reaches from the axis.
             const float ax = std::hypot(s.to.x - plant.origin.x, s.to.z - plant.origin.z);
-            r = std::min(r, reach * ax + 0.25f * R0);
+            if (std::isfinite(ax)) r = std::min(r, reach * ax + 0.25f * R0);
         }
         const Vec3 center = s.to + dir * (0.35f * r);
         const Vec3 sc = stretch(center);
+        if (!std::isfinite(sc.x) || !std::isfinite(sc.y) || !std::isfinite(sc.z)) continue;
 
         bool clear = true;
-        const int64_t cx = static_cast<int64_t>(std::floor(sc.x / cell));
-        const int64_t cy = static_cast<int64_t>(std::floor(sc.y / cell));
-        const int64_t cz = static_cast<int64_t>(std::floor(sc.z / cell));
+        const int64_t cx = quantCell(sc.x);
+        const int64_t cy = quantCell(sc.y);
+        const int64_t cz = quantCell(sc.z);
         for (int64_t dz = -1; dz <= 1 && clear; ++dz)
             for (int64_t dy = -1; dy <= 1 && clear; ++dy)
                 for (int64_t dx = -1; dx <= 1 && clear; ++dx) {
-                    const int64_t k = ((cx + dx) * 73856093) ^ ((cy + dy) * 19349663) ^ ((cz + dz) * 83492791);
+                    const uint64_t k = hashCell(cx + dx, cy + dy, cz + dz);
                     auto it = grid.find(k);
                     if (it == grid.end()) continue;
                     for (size_t j : it->second) {

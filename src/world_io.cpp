@@ -68,6 +68,7 @@ constexpr uint32_t kFormat = 14;  // 2: Species gained the bark fields; 3: the h
 struct Writer {
     std::vector<uint8_t> b;
     void bytes(const void* p, size_t n) {
+        if (n == 0) return;
         const auto* c = static_cast<const uint8_t*>(p);
         b.insert(b.end(), c, c + n);
     }
@@ -88,6 +89,7 @@ struct Reader {
     bool ok = true;
     bool bytes(void* out, size_t k) {
         if (!ok || k > n) return ok = false;
+        if (k == 0) return true;
         std::memcpy(out, p, k);
         p += k;
         n -= k;

@@ -117,10 +117,10 @@ void ecosystemTick(WorldState& world, float dt, uint64_t& rng) {
         for (size_t i = 0; i < mods.size(); ++i) {
             const auto& m = mods[i];
             bool selfShed = (m.vigor < vmin && m.age > 0.0f);
-            if (!onLeader.empty() && !onLeader[i] && m.parent != UINT32_MAX && onLeader[m.parent] &&
+            if (!onLeader.empty() && !onLeader[i] && m.parent < i && onLeader[m.parent] &&
                 m.worldPos.y < liftY)
                 selfShed = true;
-            bool parentShed = (m.parent != UINT32_MAX) && shed[m.parent];
+            bool parentShed = (m.parent < i) && shed[m.parent];
             if (selfShed || parentShed) shed[i] = 1;
         }
         // Remap table: old index → new index (UINT32_MAX if shed).
@@ -130,8 +130,10 @@ void ecosystemTick(WorldState& world, float dt, uint64_t& rng) {
             if (!shed[i]) {
                 remap[i] = writeIdx;
                 if (writeIdx != i) mods[writeIdx] = mods[i];
-                if (mods[writeIdx].parent != UINT32_MAX) {
+                if (mods[writeIdx].parent < i) {
                     mods[writeIdx].parent = remap[mods[writeIdx].parent];
+                } else if (mods[writeIdx].parent != UINT32_MAX) {
+                    mods[writeIdx].parent = UINT32_MAX;
                 }
                 ++writeIdx;
             }

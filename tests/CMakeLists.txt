@@ -8,6 +8,8 @@ add_executable(broflora_test
     test_branch_length.cpp
     test_orientation.cpp
     test_mesh_emit.cpp
+    test_mesh_emit_sway.cpp
+    test_hardening.cpp
     test_look.cpp
     test_tubes.cpp
     test_prototypes.cpp

@@ -142,7 +142,7 @@ void developModules(Plant& plant, float dt) {
     // emitter consume.
     for (size_t i = 0; i < mods.size(); ++i) {
         auto& m = mods[i];
-        if (m.parent == UINT32_MAX) {
+        if (m.parent == UINT32_MAX || m.parent >= i) {
             m.worldPos = plant.origin;
         } else {
             const auto& parent = mods[m.parent];
@@ -155,7 +155,7 @@ void developModules(Plant& plant, float dt) {
     // --- Pipe-model diameters: reverse topo order, terminal → root.
     // Each module's diameter is (Σ child^pipeExp)^(1/pipeExp); leaves
     // get the species-defined tip diameter.
-    const float pe = sp.pipeExp > 0.0f ? sp.pipeExp : 2.5f;
+    const float pe = (std::isfinite(sp.pipeExp) && sp.pipeExp > 0.0f) ? sp.pipeExp : 2.5f;
     const float invPe = 1.0f / pe;
 
     // Wood once laid down stays: a stem never grows thinner than it has
@@ -165,7 +165,7 @@ void developModules(Plant& plant, float dt) {
     std::vector<uint8_t> hasChild(mods.size(), 0);
     std::vector<float> grown(mods.size());
     for (size_t i = 0; i < mods.size(); ++i) {
-        if (mods[i].parent != UINT32_MAX) hasChild[mods[i].parent] = 1;
+        if (mods[i].parent < i) hasChild[mods[i].parent] = 1;
         grown[i] = mods[i].diameter;
         mods[i].diameter = 0.0f;
     }
@@ -180,7 +180,7 @@ void developModules(Plant& plant, float dt) {
             m.diameter = std::pow(m.diameter, invPe);
         }
         m.diameter = std::max(m.diameter, grown[i]);
-        if (m.parent != UINT32_MAX) {
+        if (m.parent < i) {
             mods[m.parent].diameter += std::pow(m.diameter, pe);
         }
     }

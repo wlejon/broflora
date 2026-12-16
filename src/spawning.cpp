@@ -73,7 +73,7 @@ OrientationHypothesis predictHypothesis(const BranchModulePrototype& proto,
     h.centre = attachWorld;
     h.radius = 0.0f;
     h.axis   = {0.0f, 1.0f, 0.0f};
-    if (proto.nodes.empty()) return h;
+    if (proto.nodes.empty() || proto.rootNode >= proto.nodes.size()) return h;
 
     const Vec3 root = proto.nodes[proto.rootNode].position;
     std::vector<Vec3> rotated;
@@ -134,7 +134,10 @@ float evalDistribution(const BranchModulePrototype& proto,
     // Broad-phase by the module's bounding sphere; narrow-phase with the
     // directional main-axis capsule. The candidate runs root → mean terminal.
     scratch.clear();
-    index.radiusQuery(h.centre, h.radius, scratch);
+    if (std::isfinite(h.centre.x) && std::isfinite(h.centre.y) && std::isfinite(h.centre.z) &&
+        std::isfinite(h.radius) && h.radius >= 0.0f) {
+        index.radiusQuery(h.centre, h.radius, scratch);
+    }
     const bromath::Capsule candCap{attachWorld, attachWorld + h.tipOffset, candRadius};
     float fc = 0.0f;
     for (int32_t nid : scratch) {

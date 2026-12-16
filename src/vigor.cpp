@@ -1,6 +1,7 @@
 #include "broflora/vigor.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <vector>
 
@@ -22,7 +23,7 @@ void runVigorPasses(Plant& plant) {
     // topological order so every accumulation flows upward exactly once.
     for (auto& m : mods) m.subtreeLight = m.light;
     for (size_t i = mods.size(); i-- > 0; ) {
-        if (mods[i].parent != UINT32_MAX) {
+        if (mods[i].parent < i) {
             mods[mods[i].parent].subtreeLight += mods[i].subtreeLight;
         }
     }
@@ -40,7 +41,8 @@ void runVigorPasses(Plant& plant) {
     // summed light. At 0 (the paper) a whorl's boughs, their light summed,
     // overtake the leader once they are big; at 1 the leader keeps λ of the
     // vigor however big its boughs grow, as a conifer's does.
-    const float dom = std::clamp(plant.species.apicalDominance, 0.0f, 1.0f);
+    const float domRaw = plant.species.apicalDominance;
+    const float dom = std::isfinite(domRaw) ? std::clamp(domRaw, 0.0f, 1.0f) : 0.0f;
 
     // Each module's children, in index order (a counting sort by parent), so
     // a split walks its own children rather than every later module; the

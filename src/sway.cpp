@@ -41,9 +41,13 @@ void computePlantSway(const Plant& plant,
 
     SegmentSway common;
     common.root = plant.origin;
-    float top = plant.origin.y;
-    for (const auto& s : segs) top = std::max({top, s.from.y, s.to.y});
-    common.height = std::max(0.05f, top - plant.origin.y);
+    float top = std::isfinite(plant.origin.y) ? plant.origin.y : 0.0f;
+    for (const auto& s : segs) {
+        if (std::isfinite(s.from.y)) top = std::max(top, s.from.y);
+        if (std::isfinite(s.to.y)) top = std::max(top, s.to.y);
+    }
+    const float rawHeight = std::isfinite(plant.origin.y) ? (top - plant.origin.y) : 0.05f;
+    common.height = (std::isfinite(rawHeight) && rawHeight > 0.05f) ? rawHeight : 0.05f;
 
     std::vector<std::vector<int>> children(n);
     std::vector<float> len(n);
@@ -211,8 +215,15 @@ void computePlantSway(const Plant& plant,
     // subtrees leaving the trunk, or rooted beside it) each draw a phase and
     // are a cantilever of their own, with their twigs another: a limb's
     // segments share both, so a limb bends as one piece.
-    const uint64_t plantSeed = static_cast<uint64_t>(std::llround(plant.origin.x * 1013.0f)) * 0x9E3779B97F4A7C15ULL
-                             ^ static_cast<uint64_t>(std::llround(plant.origin.z * 7919.0f));
+    auto safeRound64 = [](double v) -> uint64_t {
+        if (!std::isfinite(v)) return 0ULL;
+        constexpr double kLim = 1e15;
+        if (v < -kLim) v = -kLim;
+        if (v > kLim) v = kLim;
+        return static_cast<uint64_t>(std::llround(v));
+    };
+    const uint64_t plantSeed = safeRound64(static_cast<double>(plant.origin.x) * 1013.0) * 0x9E3779B97F4A7C15ULL
+                             ^ safeRound64(static_cast<double>(plant.origin.z) * 7919.0);
     common.bark = packBarkWord(plant.species.barkFurrow, plant.species.barkScale, plant.species.barkMoss,
                                plant.species.barkRibs > 0.5f);
     for (size_t i = 0; i < n; ++i) {

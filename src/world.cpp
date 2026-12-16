@@ -126,11 +126,12 @@ static float pickCellSize(const WorldState& world) {
     size_t count = 0;
     for (const auto& pl : world.plants) {
         for (const auto& m : pl.modules) {
-            if (m.bboxRadius > 0.0f) { sum += m.bboxRadius; ++count; }
+            if (std::isfinite(m.bboxRadius) && m.bboxRadius > 0.0f) { sum += m.bboxRadius; ++count; }
         }
     }
     if (count == 0) return 1.0f;
     float mean = static_cast<float>(sum / static_cast<double>(count));
+    if (!std::isfinite(mean)) return 1.0f;
     return mean > 0.25f ? 2.0f * mean : 0.5f;
 }
 
@@ -140,7 +141,8 @@ static bromath::SpatialHash3D buildSpatialIndex(const WorldState& world) {
         const auto& pl = world.plants[p];
         for (size_t i = 0; i < pl.modules.size(); ++i) {
             const auto& m = pl.modules[i];
-            if (m.bboxRadius > 0.0f) {
+            if (std::isfinite(m.bboxRadius) && m.bboxRadius > 0.0f &&
+                std::isfinite(m.bboxCenter.x) && std::isfinite(m.bboxCenter.y) && std::isfinite(m.bboxCenter.z)) {
                 index.insert(bromath::Sphere{m.bboxCenter, m.bboxRadius},
                              internal::packEntryId(static_cast<uint32_t>(p),
                                                    static_cast<uint32_t>(i)));
@@ -151,6 +153,7 @@ static bromath::SpatialHash3D buildSpatialIndex(const WorldState& world) {
 }
 
 void stepWithObserver(WorldState& world, float dt, const StepObserver& obs) {
+    if (!std::isfinite(dt) || dt < 0.0f) return;
     // --- Terrain coupling (broflora extension to paper §3).
     //
     // Snap every plant's origin Y to the terrain heightfield. Out-of-
@@ -173,7 +176,8 @@ void stepWithObserver(WorldState& world, float dt, const StepObserver& obs) {
     for (auto& plant : world.plants) {
         plant.origin.y = internal::terrainHeightAt(world.terrain, plant.origin,
                                                    plant.origin.y);
-        const float w = plant.species.terrainAnchorWeight;
+        const float wRaw = plant.species.terrainAnchorWeight;
+        const float w = std::isfinite(wRaw) ? std::clamp(wRaw, 0.0f, 1.0f) : 0.0f;
         if (w > 0.0f && !plant.modules.empty()) {
             bromath::Vec3 n = internal::terrainNormalAt(world.terrain, plant.origin);
             float ny = std::max(-1.0f, std::min(1.0f, n.y));
