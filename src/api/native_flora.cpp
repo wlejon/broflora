@@ -397,44 +397,10 @@ Value jsGrow(Value /*thisVal*/, std::span<const Value> args) {
     std::string dir;
     if (args.size() > 3 && ev::isString(args[3])) dir = ev::toUtf8(args[3]);
     if (!dir.empty() && ev::accessGateActive()) {
-        namespace fs = std::filesystem;
-        fs::path p(std::u8string(dir.begin(), dir.end()));
-        std::error_code ec;
-        fs::path cur = fs::absolute(p, ec);
-        if (ec) cur = p;
-        for (int hop = 0; hop < 40; ++hop) {
-            fs::path resolved;
-            bool restarted = false;
-            for (auto it = cur.begin(); it != cur.end(); ++it) {
-                const fs::path& comp = *it;
-                if (comp == "." || comp.empty()) continue;
-                if (comp == "..") {
-                    if (resolved.has_relative_path()) resolved = resolved.parent_path();
-                    continue;
-                }
-                resolved /= comp;
-                if (!resolved.has_relative_path()) continue;
-                ec.clear();
-                const fs::file_status st = fs::symlink_status(resolved, ec);
-                if (!ec && fs::is_symlink(st)) {
-                    const fs::path target = fs::read_symlink(resolved, ec);
-                    if (!ec) {
-                        fs::path next = target.is_absolute() ? target : (resolved.parent_path() / target);
-                        ++it;
-                        for (; it != cur.end(); ++it) next /= *it;
-                        cur = std::move(next);
-                        restarted = true;
-                        break;
-                    }
-                }
-            }
-            if (!restarted) {
-                cur = resolved.empty() ? cur : std::move(resolved);
-                break;
-            }
-        }
-        const std::u8string u8 = cur.lexically_normal().u8string();
-        const std::string subject(u8.begin(), u8.end());
+        // The walk every library asks the gate with (bronze embed_access.h, "Paths").
+        ev::ResolvedAccessPath r = ev::resolveAccessPath(dir);
+        const std::string subject = std::move(r.path);
+        if (r.loop) return ev::throwAccessError("Too many levels of symbolic links", "ELOOP", subject);
         if (std::string refused = ev::checkAccess(ev::AccessKind::Write, subject); !refused.empty()) {
             return ev::throwAccessError(refused, "EACCES", subject);
         }
