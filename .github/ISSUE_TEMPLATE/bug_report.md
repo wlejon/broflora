@@ -12,7 +12,7 @@ ideal).
 Synthetic Silviculture model you expect it from):
 
 **What broflora did instead** (a screenshot or OBJ of the result, the
-error, a crash, or the failing `ctest --output-on-failure` output — paste
+error, a crash, or the failing `ctest --output-on-failure` output; paste
 it):
 
 ```
